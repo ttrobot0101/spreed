@@ -2,7 +2,7 @@
 
 ## Concept
 
-Users link their Matrix account in the Talk settings. From then on the Nextcloud server acts as a Matrix client of that account: it logs in as an additional device, syncs with the homeserver in the background and mirrors the Matrix rooms as conversations with the object type `matrix`. Matrix users without a Nextcloud account take part as attendees of the type `matrix`.
+Users link their Matrix account in the Talk settings. From then on the Nextcloud server acts as a Matrix client of that account: it logs in as an additional device, syncs with the homeserver in the background and mirrors the Matrix rooms as conversations with the object type `matrix`. The other members of the room take part as attendees of the type `matrix`, including users of the same instance. Each linked account gets its own conversation for a Matrix room, also when other users of the instance are in the same room, so every user only sees what their own account received and decrypted.
 
 Nothing is federated between servers: changes made in Talk are sent to the homeserver by the account of the user, changes on Matrix arrive with the next sync. Messages are always sent to the homeserver first and only shown in Talk once it accepted them.
 
@@ -15,7 +15,7 @@ Nothing is federated between servers: changes made in Talk are sent to the homes
    * the server can reach the homeservers (homeservers in the local network need `allow_local_remote_servers`),
    * the PHP extension sodium is available, otherwise end-to-end encrypted rooms stay read-only.
 
-Users then link their account in the Talk settings, with their Matrix user and password or with the single sign-on of the homeserver (see below). For encrypted rooms they also verify the server with emoji from another Matrix device and can restore older keys with the recovery key of their key backup.
+Users then link their account in the Talk settings, with their Matrix user and password or with the single sign-on of the homeserver (see below). For encrypted rooms they also verify the server with emoji from another Matrix device and can restore older keys with the recovery key of their key backup. A Matrix user can only be linked by one user of the instance. This is only checked after the homeserver accepted the login and fails with the same error as other failed logins, so the linked Matrix users cannot be enumerated.
 
 Accounts are listed, synced and unlinked with the `occ talk:matrix-account:*` commands, see [Occ commands](occ.md).
 
@@ -24,6 +24,8 @@ Accounts are listed, synced and unlinked with the `occ talk:matrix-account:*` co
 * Client-Server API `v3` with password login (`m.login.password`) or single sign-on (`m.login.sso` with `m.login.token`)
 * Authenticated media (spec v1.11) is used when available, with a fallback to the older media API
 * Threads (spec v1.4) and intentional mentions (`m.mentions`, spec v1.7) degrade to replies and plain names on older homeservers and clients
+
+Homeservers usually rate limit logins per IP address and per account (Synapse: `rc_login`, by default 5 logins and then one every few minutes). All users link their accounts from the address of the Nextcloud server, also with single sign-on, as Talk exchanges the login token itself. When many users link at the same time, the admins of the homeserver may need to raise that limit for it. A rate limited login shows when to try again.
 
 ## Single sign-on
 
@@ -38,7 +40,7 @@ The Matrix user is the one the homeserver logged in. It has to belong to the hom
 ## Supported features
 
 * Messages with formatting, replies, threads, edits, deletions, reactions and mentions in both directions
-* Attachments in both directions, with previews of images, and locations from Matrix
+* Attachments in both directions and locations from Matrix. Attachments from Matrix are saved decrypted in the folder of the conversation in the attachment folder of the user. The folder is not shared with the conversation, and the files count against the storage quota of the user. Attachments that can not be saved, e.g. because the quota is exceeded, fetching or decryption fails, are shown as a shared file that is no longer available. After a failure, there is currently no way to retry them.
 * Read markers and read receipts, notification levels synced with the push rules of the account
 * Room name, description and avatar, avatars of Matrix users
 * Inviting, removing, promoting and demoting members, leaving rooms, accepting and declining invites
