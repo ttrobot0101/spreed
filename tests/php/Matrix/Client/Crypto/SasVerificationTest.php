@@ -11,7 +11,10 @@ namespace OCA\Talk\Tests\php\Matrix\Client\Crypto;
 use OCA\Talk\Matrix\Client\Crypto\Base64;
 use OCA\Talk\Matrix\Client\Crypto\Keys;
 use OCA\Talk\Matrix\Client\Crypto\Verification\Emoji;
+use OCA\Talk\Matrix\Client\Crypto\Verification\Sas;
 use OCA\Talk\Matrix\Client\Crypto\Verification\SasVerification;
+use OCA\Talk\Matrix\Client\Util\Canonical;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Test\TestCase;
 
 class SasVerificationTest extends TestCase {
@@ -19,7 +22,67 @@ class SasVerificationTest extends TestCase {
 		// 6 bytes are 7 six-bit indices: 0b000000 000001 000010 000011 000100 000101 000110
 		$emoji = Emoji::fromSasBytes("\x00\x10\x83\x10\x51\x87");
 		self::assertSame(['Dog', 'Cat', 'Lion', 'Horse', 'Unicorn', 'Pig', 'Elephant'], array_column($emoji, 'name'));
-		self::assertCount(64, Emoji::TABLE);
+		self::assertSame([0, 1, 2, 3, 4, 5, 6], array_column($emoji, 'number'));
+		self::assertSame('🐶', $emoji[0]['emoji']);
+	}
+
+	public function testEmojiTableOfTheSpecification(): void {
+		$table = Emoji::table();
+		self::assertCount(64, $table);
+		self::assertSame(range(0, 63), array_column($table, 'number'), 'Positions are the numbers');
+		self::assertSame(['🐶', 'Dog'], [$table[0]['emoji'], $table[0]['description']]);
+		self::assertSame(['📌', 'Pin'], [$table[63]['emoji'], $table[63]['description']]);
+	}
+
+	public static function dataEmojiName(): array {
+		return [
+			'exact' => ['de', 'Hund'],
+			'exact with region' => ['pt_BR', 'Cachorro'],
+			'region falls back to the language' => ['de_DE', 'Hund'],
+			'Portugal' => ['pt_PT', 'Cão'],
+			'Norwegian' => ['nb', 'Hund'],
+			'simplified Chinese' => ['zh_CN', '狗'],
+			'traditional Chinese' => ['zh_TW', '狗'],
+			'missing translation' => ['szl', 'Dog'],
+			'unknown language' => ['xx', 'Dog'],
+			'variant without match' => ['sr@latin', 'Dog'],
+			'English' => ['en_GB', 'Dog'],
+			'empty' => ['', 'Dog'],
+		];
+	}
+
+	#[DataProvider('dataEmojiName')]
+	public function testEmojiName(string $language, string $expected): void {
+		self::assertSame([['emoji' => '🐶', 'name' => $expected]], Emoji::translate([['number' => 0, 'emoji' => '🐶', 'name' => 'Dog']], $language, 'en'));
+	}
+
+	public static function dataEmojiNameWithInstanceLanguage(): array {
+		return [
+			'instance language when the user language has no column' => ['xx', 'de', 0, 'Hund'],
+			'English user stays English' => ['en', 'de', 0, 'Dog'],
+			'user language without region before instance language' => ['de_DE', 'fr', 0, 'Hund'],
+			'instance language with Matrix code' => ['xx', 'zh_CN', 0, '狗'],
+			'instance language Norwegian' => ['xx', 'nb', 0, 'Hund'],
+			'existing empty column of the user language' => ['szl', 'de', 0, 'Dog'],
+			'gap in the column of the user language' => ['si', 'de', 4, 'Unicorn'],
+			'neither language has a column' => ['xx', 'yy', 0, 'Dog'],
+		];
+	}
+
+	#[DataProvider('dataEmojiNameWithInstanceLanguage')]
+	public function testEmojiNameWithInstanceLanguage(string $userLanguage, string $instanceLanguage, int $number, string $expected): void {
+		self::assertSame($expected, Emoji::translate([['number' => $number, 'emoji' => '', 'name' => '']], $userLanguage, $instanceLanguage)[0]['name']);
+	}
+
+	public function testEmojiNamesOfTheSas(): void {
+		$emoji = Emoji::fromSasBytes("\x00\x10\x83\x10\x51\x87");
+		self::assertSame(['Hund', 'Katze', 'Löwe', 'Pferd', 'Einhorn', 'Schwein', 'Elefant'], array_column(Emoji::translate($emoji, 'de', 'en'), 'name'));
+		self::assertSame(array_column($emoji, 'emoji'), array_column(Emoji::translate($emoji, 'de', 'en'), 'emoji'));
+	}
+
+	public function testUnknownEmojiName(): void {
+		$this->expectException(\InvalidArgumentException::class);
+		Emoji::translate([['number' => 64, 'emoji' => '?', 'name' => '?']], 'de', 'en');
 	}
 
 	public function testFullFlowBetweenTwoDevices(): void {
@@ -163,6 +226,30 @@ class SasVerificationTest extends TestCase {
 		$keyOfB = $b->takeOutgoing()[0]['content'];
 		$a->handle('m.key.verification.key', $tamperKeyOfB !== null ? $tamperKeyOfB($keyOfB) : $keyOfB, $lookupOfA);
 		return [$a, $b];
+	}
+
+	public function testCommitmentHashesTheStartAsSent(): void {
+		$keyA = Base64::encode(Keys::ed25519KeyPair()['public']);
+		$keyB = Base64::encode(Keys::ed25519KeyPair()['public']);
+		$lookup = static fn (string $device) => $device === 'DEVA' ? $keyA : ($device === 'DEVB' ? $keyB : null);
+		$a = SasVerification::request('txn1', '@alice:hs', 'DEVA', $keyA, 1000);
+		$a->takeOutgoing();
+		$a->handle('m.key.verification.ready', ['from_device' => 'DEVB', 'methods' => ['m.sas.v1'], 'transaction_id' => 'txn1'], $lookup);
+		// Another client adds a field the arrays cannot keep apart from an empty map
+		$content = $a->takeOutgoing()[0]['content'] + ['org.example.extra' => []];
+		$canonical = Canonical::encode(json_decode(json_encode($content, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR));
+		self::assertStringContainsString('"org.example.extra":[]', $canonical);
+
+		$b = new SasVerification('txn1', '@alice:hs', 'DEVB', $keyB, 1000);
+		$b->state = SasVerification::STATE_READY;
+		$b->handle('m.key.verification.start', $content, $lookup, $canonical);
+		$commitment = $b->takeOutgoing()[0]['content']['commitment'];
+		$a->handle('m.key.verification.accept', ['transaction_id' => 'txn1', 'key_agreement_protocol' => 'curve25519-hkdf-sha256', 'hash' => 'sha256', 'message_authentication_code' => 'hkdf-hmac-sha256.v2', 'short_authentication_string' => ['emoji'], 'commitment' => 'x'], $lookup);
+		$b->handle('m.key.verification.key', $a->takeOutgoing()[0]['content'], $lookup);
+		$publicKeyOfB = $b->takeOutgoing()[0]['content']['key'];
+
+		self::assertSame(Sas::commitment($publicKeyOfB, $canonical), $commitment);
+		self::assertNotSame(Sas::commitment($publicKeyOfB, Canonical::encode($content)), $commitment);
 	}
 
 	public function testKeyNotMatchingTheCommitmentCancels(): void {
