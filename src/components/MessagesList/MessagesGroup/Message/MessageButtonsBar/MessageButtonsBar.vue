@@ -193,7 +193,7 @@
 							{{ isSharedFolder ? t('spreed', 'Go to folder') : t('spreed', 'Go to file') }}
 						</NcActionLink>
 						<NcActionLink
-							v-if="!hideDownloadOption"
+							v-if="!hideDownloadOption && !isFederatedFile"
 							:href="linkToFileDownload"
 							:download="downloadFileName"
 							closeAfterClick>
@@ -215,7 +215,7 @@
 							{{ t('spreed', 'Go to thread') }}
 						</NcActionButton>
 						<NcActionButton
-							v-if="isModeratorOrOwner"
+							v-if="canRenameThread"
 							key="edit-thread"
 							closeAfterClick
 							@click.stop="renameThread">
@@ -483,8 +483,8 @@ import { useChatExtrasStore } from '../../../../../stores/chatExtras.ts'
 import { useIntegrationsStore } from '../../../../../stores/integrations.js'
 import { useReactionsStore } from '../../../../../stores/reactions.js'
 import { useSharedItemsStore } from '../../../../../stores/sharedItems.ts'
-import { isClassifiedConversation } from '../../../../../utils/conversation.ts'
-import { generatePublicShareDownloadUrl, generateUserFileUrl, generateUserFolderUrl } from '../../../../../utils/davUtils.ts'
+import { isClassifiedConversation, isMatrixConversation } from '../../../../../utils/conversation.ts'
+import { generatePublicShareDownloadUrl, generateUserFileUrl, generateUserFolderUrl, isFederatedShareLink } from '../../../../../utils/davUtils.ts'
 import { convertToUnix, formatDateTime, ONE_DAY_IN_MS } from '../../../../../utils/formattedTime.ts'
 import { getCustomDateOptions } from '../../../../../utils/getCustomDateOptions.ts'
 import { copyConversationLinkToClipboard } from '../../../../../utils/handleUrl.ts'
@@ -705,6 +705,11 @@ export default {
 			return this.messageFile.name + (this.isSharedFolder ? '.zip' : '')
 		},
 
+		// TODO: allow download of federated files, they are not served by this server
+		isFederatedFile() {
+			return isFederatedShareLink(this.messageFile?.link)
+		},
+
 		linkToFileDownload() {
 			return getCurrentUser()
 				? (this.isSharedFolder
@@ -795,8 +800,9 @@ export default {
 			return this.$store.getters.isModerator
 		},
 
-		isModeratorOrOwner() {
-			return this.isCurrentUserOwnMessage || this.isModerator
+		canRenameThread() {
+			return (this.isCurrentUserOwnMessage || this.isModerator)
+				&& !isMatrixConversation(this.conversation)
 		},
 
 		pinInfo() {
